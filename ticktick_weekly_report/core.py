@@ -113,6 +113,42 @@ def _in_range(moment: datetime | None, start: date, end: date) -> bool:
     return moment is not None and start <= moment.date() <= end
 
 
+def _tags_suffix(task: Task) -> str:
+    return "".join(f" #{tag}" for tag in task.tags)
+
+
+def _nested(tasks: list[Task]) -> list[tuple[Task, int]]:
+    """Return (task, depth) with subtasks indented under their parent.
+
+    A subtask whose parent is not in ``tasks`` (e.g. parent completed in an
+    earlier week) is shown at top level so nothing is silently dropped.
+    """
+    ids = {t.task_id for t in tasks if t.task_id}
+    children: dict[str, list[Task]] = {}
+    roots: list[Task] = []
+    for task in tasks:
+        if task.parent_id and task.parent_id in ids and task.parent_id != task.task_id:
+            children.setdefault(task.parent_id, []).append(task)
+        else:
+            roots.append(task)
+    ordered: list[tuple[Task, int]] = []
+    seen: set[int] = set()
+
+    def visit(task: Task, depth: int) -> None:
+        if id(task) in seen:  # guard against parent cycles in odd exports
+            return
+        seen.add(id(task))
+        ordered.append((task, depth))
+        for child in children.get(task.task_id, []):
+            visit(child, depth + 1)
+
+    for root in roots:
+        visit(root, 0)
+    for task in tasks:  # anything unreachable through a cycle still shows
+        visit(task, 0)
+    return ordered
+
+
 def render_report(
     tasks: list[Task],
     start: date,
@@ -142,12 +178,13 @@ def render_report(
         for list_name in sorted(by_list):
             lines.append(f"### {list_name}")
             lines.append("")
-            for task in by_list[list_name]:
+            for task, depth in _nested(by_list[list_name]):
                 label = PRIORITY_LABELS.get(task.priority, "")
                 prefix = f"[{label}] " if label else ""
                 when = task.completed_at.strftime("%m-%d") if task.completed_at else ""
                 suffix = f"（{when}）" if when else ""
-                lines.append(f"- {prefix}{task.title}{suffix}")
+                indent = "  " * depth
+                lines.append(f"{indent}- {prefix}{task.title}{suffix}{_tags_suffix(task)}")
             lines.append("")
     else:
         lines.append("## 本周完成")
@@ -161,19 +198,30 @@ def render_report(
             for t in tasks
             if not t.is_completed
             and t.status != "-1"
-            and t.due_at is not None
-            and t.due_at.date() <= end + timedelta(days=7)
+            and (
+                (t.due_at is not None and t.due_at.date() <= end + timedelta(days=7))
+                # Undated medium/high-priority work is easy to forget in a
+                # weekly report, so surface it instead of dropping it.
+                or (t.due_at is None and t.priority >= 3)
+            )
         ]
-        pending.sort(key=lambda t: (-t.priority, t.due_at or datetime.max))
+        pending.sort(key=lambda t: (-t.priority, t.due_at.date() if t.due_at else date.max))
         lines.append("## 下周计划 / 待跟进")
         lines.append("")
         if pending:
-            for task in pending:
+            for task, depth in _nested(pending):
                 label = PRIORITY_LABELS.get(task.priority, "")
                 prefix = f"[{label}] " if label else ""
-                due = task.due_at.strftime("%m-%d") if task.due_at else ""
-                overdue = " ⚠️已逾期" if task.due_at and task.due_at.date() <= end else ""
-                lines.append(f"- {prefix}[{task.list_name}] {task.title}（截止 {due}）{overdue}")
+                if task.due_at:
+                    due_text = f"（截止 {task.due_at.strftime('%m-%d')}）"
+                    overdue = " ⚠️已逾期" if task.due_at.date() <= end else ""
+                else:
+                    due_text, overdue = "（无截止日期）", ""
+                indent = "  " * depth
+                lines.append(
+                    f"{indent}- {prefix}[{task.list_name}] {task.title}"
+                    f"{due_text}{overdue}{_tags_suffix(task)}"
+                )
         else:
             lines.append("（暂无临近截止的待办）")
         lines.append("")

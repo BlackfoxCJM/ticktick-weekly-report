@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ticktick-weekly-report"
-version = "0.1.0"
+version = "0.2.0"
 description = "把滴答清单/TickTick 备份 CSV 变成 Markdown 周报"
 readme = "README.md"
 requires-python = ">=3.9"
